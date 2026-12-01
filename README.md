@@ -1,8 +1,26 @@
 # pr-doc-engine
 
-A reusable GitHub Action that improves pull request documentation: a matching template, fail-fast validation while the author is still writing, and optional archival on merge.
+A reusable GitHub Action that keeps pull request descriptions useful. It gives authors a matching template, checks the description while they are still writing it, and can archive the finished write-up when the PR merges.
 
 Any repository can adopt it with a short workflow file. Secrets stay secrets, runtime context comes from GitHub (or CLI flags), and per-repo policy lives in a committed `.pr-doc.yml` read from the **base branch**.
+
+## Why this exists
+
+PR descriptions are where a team records *why* a change was made, but they decay fast: empty "Summary" sections, `TODO` placeholders, no rollback plan. Reviewers end up chasing authors in comments. pr-doc-engine turns the team's PR template into an enforceable policy: required sections fail the check, optional ones only warn, and bots and draft PRs are exempt, so adoption doesn't turn CI red.
+
+## What the author sees
+
+The action posts **one** comment on the PR and updates it on every edit or push, instead of adding a new comment each time:
+
+```markdown
+## PR documentation
+
+### Blocking
+- Empty section: ## Rollback Plan
+- Placeholder 'TBD' found in ## Technical Design
+```
+
+Once the description is complete, the comment changes to "PR documentation looks complete." and the check passes.
 
 ## Adopt in another repository
 
@@ -159,7 +177,25 @@ GOOGLE_SERVICE_ACCOUNT=
 
 Validate runs on open/edit/sync (and `ready_for_review`). Archive runs only when a PR is closed and merged. Unmerged close is a no-op. If merge-time validation fails at `error` severity, archival is skipped.
 
+## Design decisions & trade-offs
+
+- **Policy from the base branch, not the PR.** On `pull_request` events, `.pr-doc.yml` is read at the base SHA, so a PR (including one from a fork) can't relax the rules it is judged by. The cost: a PR that changes the policy is still checked against the old one until it merges. The head version is schema-checked and shown as advisory, so the author isn't surprised.
+- **Clean layering.** The code is split into `domain` (pure validation, normalization and parsing, no I/O), `application` (the workflow and mode resolution) and `infrastructure` (GitHub, Google Docs, config, credentials). The domain rules are plain data from config, which keeps them easy to unit-test and lets each repo tune them without code changes.
+- **Dependency injection for the outside world.** `PRDocWorkflow` takes optional factories for the GitHub client, Google Docs client, file repository and config loader, so the workflow can be tested without network calls.
+- **Upsert, don't spam.** Validation results go into a single comment found by a hidden marker, so a PR with 20 pushes still has one bot comment.
+- **Secrets can't live in policy.** The config loader scans `.pr-doc.yml` and rejects values that look like credentials (PEM blocks, service-account JSON, `ghp_`/`github_pat_` tokens), because that file is committed.
+- **Strict config validation.** Config is parsed with Zod and published as a JSON Schema, so mistakes fail early with a clear message and editors can autocomplete `.pr-doc.yml`.
+- **Gradual rollout over strictness.** Severity is per section (`error`, `warn`, `off`), and bots, chosen labels and drafts are exempt by default. A team can start with warnings on a busy repo and tighten later.
+- **Bundled action.** The action ships as a single `ncc` bundle in `dist/action`, so consumers don't install dependencies at run time. The trade-off is that the bundle must be rebuilt and committed with each release.
+
+### Known limitations
+
+- Section matching is heading-based, so a template that changes heading text needs a matching policy update.
+- Archiving supports a JSON artifact and Google Docs only; other destinations (Notion, Confluence) would need a new adapter.
+
 ## Development
+
+The test suite (Vitest) covers config loading, merging and `extends`, schema validation, the secret scan, destinations, exemptions, normalization, validation and mode resolution.
 
 ```bash
 npm install
